@@ -111,9 +111,29 @@ def integrity(path: Path) -> str:
         connection.close()
 
 
+def _readonly_source_uri(path: Path) -> str:
+    """Return a read-only SQLite URI usable on a read-only mount.
+
+    A WAL-mode database that no process has open has no ``-shm`` file, and
+    ``mode=ro`` cannot create one on a read-only mount, so the open fails.
+    When the header says WAL and there is no ``-shm`` file and no non-empty
+    ``-wal`` file, the main file holds every committed page and can be read
+    with ``immutable=1``. Callers still integrity-check and validate the copy.
+    """
+    with path.open("rb") as handle:
+        header = handle.read(20)
+    is_wal = len(header) == 20 and header[18] == 2 and header[19] == 2
+    shm = path.with_name(path.name + "-shm")
+    wal = path.with_name(path.name + "-wal")
+    wal_pending = wal.exists() and wal.stat().st_size > 0
+    if is_wal and not shm.exists() and not wal_pending:
+        return f"file:{path}?mode=ro&immutable=1"
+    return f"file:{path}?mode=ro"
+
+
 def sqlite_backup(source: Path, destination: Path) -> None:
     source_connection = sqlite3.connect(
-        f"file:{source}?mode=ro",
+        _readonly_source_uri(source),
         uri=True,
     )
     destination_connection = sqlite3.connect(destination)
@@ -603,7 +623,7 @@ def validate_sqlite_application(
     if managed_path not in _SQLITE_SCHEMAS:
         raise RuntimeError(f"no application validator for {managed_path.value}")
     tables, indexes = _SQLITE_SCHEMAS[managed_path]
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    connection = sqlite3.connect(_readonly_source_uri(path), uri=True)
     connection.row_factory = sqlite3.Row
     try:
         actual_tables = {

@@ -1380,3 +1380,66 @@ def test_dac_read_search_is_minimal_for_unprivileged_cleanup() -> None:
             incomplete.rmdir()
         outside.unlink()
         root.rmdir()
+
+
+_readonly_source_uri = TOOL["_readonly_source_uri"]
+
+
+def _wal_database(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+    connection.execute("INSERT INTO item VALUES (1)")
+    connection.commit()
+    return connection
+
+
+def test_readonly_source_uri_uses_immutable_for_closed_wal_database(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "closed.db"
+    _wal_database(path).close()
+    assert not path.with_name("closed.db-shm").exists()
+
+    uri = _readonly_source_uri(path)
+
+    assert uri == f"file:{path}?mode=ro&immutable=1"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        assert connection.execute("SELECT id FROM item").fetchall() == [(1,)]
+    finally:
+        connection.close()
+
+
+def test_readonly_source_uri_keeps_shared_read_for_open_wal_database(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "open.db"
+    writer = _wal_database(path)
+    try:
+        assert path.with_name("open.db-shm").exists()
+        assert _readonly_source_uri(path) == f"file:{path}?mode=ro"
+    finally:
+        writer.close()
+
+
+def test_readonly_source_uri_never_ignores_pending_wal_content(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "pending.db"
+    _wal_database(path).close()
+    path.with_name("pending.db-wal").write_bytes(b"x")
+
+    assert _readonly_source_uri(path) == f"file:{path}?mode=ro"
+
+
+def test_readonly_source_uri_keeps_shared_read_for_rollback_journal(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "rollback.db"
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+    connection.commit()
+    connection.close()
+
+    assert _readonly_source_uri(path) == f"file:{path}?mode=ro"
