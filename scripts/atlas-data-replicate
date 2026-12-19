@@ -49,8 +49,34 @@ if [[ -z "$latest_backup" ]]; then
     exit 1
 fi
 
-python3 "$SCRIPT_DIRECTORY/atlas-data-tool.py" verify \
-    "$BACKUP_ROOT/$latest_backup"
+if [[ "${ATLAS_PROVIDER_INTENT_ACTIVATION:-not_activated}" = "activated" ]]; then
+    # Activated Provider Intent validation imports Atlas Core, so verify
+    # inside the Core image the same way atlas-data-backup creates it.
+    if [[ -z "${ATLAS_PROVIDER_INTENT_EXPECTED_LEGACY_IMPORT_ID:-}" ]]; then
+        echo "Activated Provider Intent requires an expected import ID" >&2
+        exit 2
+    fi
+    docker run \
+        --rm \
+        --network none \
+        --read-only \
+        --cap-drop ALL \
+        --security-opt no-new-privileges:true \
+        --user 0:0 \
+        --tmpfs /tmp:size=32m,mode=1777 \
+        --mount "type=bind,src=$BACKUP_ROOT/$latest_backup,dst=/atlas-backup,readonly" \
+        --mount "type=bind,src=$SCRIPT_DIRECTORY/atlas-data-tool.py,dst=/tool.py,readonly" \
+        --mount "type=bind,src=$SCRIPT_DIRECTORY/atlas_data_backup_models.py,dst=/atlas_data_backup_models.py,readonly" \
+        --mount "type=bind,src=$ATLAS_ROOT/config,dst=/opt/atlas/config,readonly" \
+        --mount "type=bind,src=$ATLAS_ROOT/inventory,dst=/opt/atlas/inventory,readonly" \
+        "${ATLAS_CORE_RECOVERY_IMAGE:-atlas-atlas-core}" \
+        python /tool.py verify \
+        /atlas-backup \
+        --expected-legacy-import-id "$ATLAS_PROVIDER_INTENT_EXPECTED_LEGACY_IMPORT_ID"
+else
+    python3 "$SCRIPT_DIRECTORY/atlas-data-tool.py" verify \
+        "$BACKUP_ROOT/$latest_backup"
+fi
 
 restic=(
     docker run
